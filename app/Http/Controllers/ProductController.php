@@ -6,9 +6,70 @@ use Exception;
 use App\Models\Product;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use App\Imports\ProductImport;
+use Maatwebsite\Excel\Facades\Excel;
+use App\Exports\ProductExport;
+use Carbon\Carbon;
+use Barryvdh\DomPDF\Facade\Pdf;
+
+use function PHPUnit\Framework\isEmpty;
 
 class ProductController extends Controller
 {
+      // 🔒 Access control
+    protected function checkAccess()
+    {
+        if (Auth::user()->role_id != 1) {
+            abort(403, 'You are not allowed to perform this action');
+        }
+         
+    }
+
+
+// download pdf 
+    public function downloadProductPdf(){
+        $products = Product::where("user_id",Auth::id())->orderBy('created_at','desc')->get();
+        $pdf = Pdf::loadView('pdf.products',compact('products'));
+        $fileName = 'products_'.Carbon::now()->format('Ymd_His').'.pdf';
+        return $pdf->setPaper('a4','landscape')->download($fileName);
+    }
+
+    // view pdf 
+    public function viewProductPdf(){
+            $products = Product::where("user_id",Auth::id())->orderBy('created_at','desc')->get();
+            $pdf = Pdf::loadView('pdf.products',compact('products'));
+            $fileName = 'products_'.Carbon::now()->format('Ymd_His').'.pdf';
+            return $pdf->setPaper('a4','landscape')->stream($fileName);
+    }
+
+    //exporting product csv/xlsx
+    public function exportProductCsv(){
+       $fileName = "products_".Carbon::now()->format('Ymd_His').".xlsx"; 
+       return Excel::download(new ProductExport(Auth::id()),$fileName); 
+    }
+
+    //import product csv
+    public function importProductCsv(Request $request){
+        $this->checkAccess();
+        $request->validate([
+            'product_csv'=>"required|file|mimes:csv,xlsx"
+        ]);
+
+        try {
+            Excel::import(new ProductImport(Auth::id()),$request->file('product_csv'));
+
+            return response([
+                "status" => 201,
+                "message" => "file imported extracted and saved"
+            ]);
+        } catch (\Throwable $th) {
+             return response([
+                "status" => 500,
+                "message"=> "Failed to import",
+                "error" => $th->getMessage()
+            ]);
+        }
+    }
 
     public function listOfProducts()
     {
@@ -23,7 +84,7 @@ class ProductController extends Controller
                         'data' => $product,
                     ]);
     }
-    public function unpaidSuppliers()
+        public function unpaidSuppliers()
         {
             try {
                 $products = Product::selectRaw('
@@ -54,14 +115,51 @@ class ProductController extends Controller
         }
 
     // Fetch a paginated list of products (latest first)
-    public function index()
+    public function index(Request $request)
     {
-        $product = Product::latest()->where("user_id",Auth::id())->paginate(10);
+       // Ensure $perPage is an integer and has a fallback
+        $perPage = (int) $request->input('per_page', 10);
+
+        //searching input
+        $search = $request->input('search');
+
+
+        // Safety check: if somehow it's 0 or negative, default to 10
+        if ($perPage <= 0) {
+            $perPage = 10;
+        }
+       
+        $sortBy = $request->input('sort_by', 'created_at'); // Default sort
+        $sortOrder = $request->input('sort_order', 'desc'); // Default order
+
+        // getting productss of the logged in user
+         $product_by_user = Product::where("user_id", Auth::id());
+
+        if(!empty($search)){
+            $product_by_user->where(function($p) use($search){
+                $p->where('name', 'like', "%$search%")
+                ->orWhere('quantity', 'like', "%$search%")
+                ->orWhere('supplier', 'like', "%$search%")
+                ->orWhere('description', 'like', "%$search%");
+            });
+         }
+
+        
+
+        // Whitelist allowed columns for safety
+        $allowedSorts = ['id', 'name', 'quantity', 'purchasingPrice', 'created_at'];
+        if (!in_array($sortBy, $allowedSorts)) {
+            $sortBy = 'created_at';
+        }
+
+       
+             //getting the real product
+         $product = $product_by_user->orderBy($sortBy, $sortOrder)
+                                    ->paginate((int)$perPage);
 
         return response()->json([
             'status' => 200,
-            "message" => "data fetched",
-            "data" => $product,
+            'data' => $product,
         ]);
     }
 
@@ -70,6 +168,7 @@ class ProductController extends Controller
     // Store a new product
     public function store(Request $request)
     {
+         $this->checkAccess();
         // Validate incoming request
         $validate = $request->validate([
             'category_id' => 'required|exists:categories,id',
@@ -132,6 +231,7 @@ class ProductController extends Controller
     // Update an existing product
     public function update(Request $request, $id)
     {
+         $this->checkAccess();
         // Validate request
         $validate = $request->validate([
             'category_id' => 'sometimes|exists:categories,id',
@@ -195,6 +295,7 @@ class ProductController extends Controller
     // Delete a product
     public function destroy($id)
     {
+         $this->checkAccess();
         // Find product or fail
         $product = Product::where("user_id",Auth::id())->lockForUpdate()->findOrFail($id);
 

@@ -8,8 +8,19 @@ use Illuminate\Support\Facades\Auth;
 
 class CategoryController extends Controller
 {
-    public function store(Request $request)
+     // 🔒 Access control
+    protected function checkAccess()
     {
+        if (Auth::user()->role_id != 1) {
+            abort(403, 'You are not allowed to perform this action');
+        }
+         
+    }
+
+    public function store(Request $request)
+    {   
+        $this->checkAccess();
+
         $data = $request->validate([
             'category' => 'required|string',
         ]);
@@ -52,6 +63,7 @@ class CategoryController extends Controller
 
     public function update(Request $request, $id)
     {
+            $this->checkAccess();
             $data = $request->validate([
                 'category' => 'required|string',
             ]);
@@ -76,7 +88,8 @@ class CategoryController extends Controller
 
 
     public function destroy($id)
-    {
+    {   
+        $this->checkAccess();
         $category = Category::findOrFail($id);
 
         if ($category->user_id !== Auth::id()) {

@@ -9,35 +9,179 @@ use Exception;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
-use Illuminate\Validation\Rules\Exists;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\Carbon;
+use App\Exports\SellExport;
+use Maatwebsite\Excel\Facades\Excel;
+
 
 class SellController extends Controller
 {
-
-    public function index()
+       // 🔒 Access control
+    protected function checkAccess()
     {
-        try {
-            $item = Sell::with("saleItems")
-                ->where("user_id", Auth::id())
-                ->latest()
-                ->paginate(10);
-
-            return response()->json([
-                "status" => 200,
-                "message" => "products fetched succesfully",
-                "data" => $item,
-            ]);
-        } catch (Exception $e) {
-            return response()->json([
-                "status" => 422,
-                "message" => "products fetch failed " . $e->getMessage(),
-            ]);
+        if (Auth::user()->role_id != 1) {
+            abort(403, 'You are not allowed to perform this action');
         }
+       
     }
+  // items moving slowly 
+public function slowMovingItems() {
+    $rawItems = DB::select("
+        SELECT p.*, s.total_quantity_sold
+        FROM products p
+        JOIN (
+            SELECT product_id, SUM(quantity) as total_quantity_sold
+            FROM sale_items
+            GROUP BY product_id
+        ) s ON p.id = s.product_id
+        WHERE p.user_id = ? 
+        ORDER BY total_quantity_sold ASC
+        LIMIT 3
+    ", [auth()->id()]); // Simple check: current user only
+
+    $items = Product::hydrate($rawItems);
+
+    return response()->json([
+        'status' => 200,
+        'message' => "Slow moving products fetched",
+        'data' => $items
+    ]);             
+}
+
+// items never sold
+public function itemsNeverSold() {
+    $rawItems = DB::select("
+        SELECT products.* 
+        FROM products 
+        LEFT JOIN sale_items ON products.id = sale_items.product_id 
+        WHERE sale_items.product_id IS NULL
+        AND products.user_id = ? 
+        ORDER BY products.created_at DESC
+    ", [auth()->id()]);
+
+    $items = Product::hydrate($rawItems);
+    
+    return response()->json([
+        'status' => 200,
+        'message' => "Never sold products fetched",
+        'data' => $items
+    ]);
+}
+
+// function that fetches first 3 fast moving products
+public function fastMovingItems(){
+    $rawItems = DB::select("
+        SELECT p.*, s.total_quantity_sold
+        FROM products p
+        JOIN (
+            SELECT product_id, SUM(quantity) as total_quantity_sold
+            FROM sale_items
+            GROUP BY product_id
+            ORDER BY total_quantity_sold DESC
+            LIMIT 3
+        ) s ON p.id = s.product_id
+        WHERE p.user_id = ?
+    ", [auth()->id()]);
+
+    $items = Product::hydrate($rawItems);
+
+    return response()->json([ 
+        'status' => 200,
+        'message' => "Fast moving products fetched",
+        'data' => $items
+    ]);                     
+}
+
+
+
+
+    // function to show items of each sell per id 
+    public function viewPdfOfSoldItems($sellId){
+        $items = SaleItem::where('user_id',Auth::id())->where('sell_id',$sellId)->get();
+        $pdf = Pdf::loadView('pdf.items_sold',compact('items'));
+        $fileName = 'items_sold_'.Carbon::now()->format('Ymd_His').'.pdf';
+        return $pdf->setPaper('a4','landscape')->stream($fileName);
+    }
+
+    //exporting excel
+    public function downloadExcel(){
+       $fileName = "sell_".Carbon::now()->format('Ymd,His').'.xlsx';
+        return Excel::download(new SellExport(Auth::id()),$fileName);
+    }
+
+// download pdf 
+    public function downloadSellsPdf(){
+        $sells = Sell::where("user_id",Auth::id())->orderBy('created_at','desc')->get();
+        $pdf = Pdf::loadView('pdf.sells',compact('sells'));
+        $fileName = 'sells_'.Carbon::now()->format('Ymd_His').'.pdf';
+        return $pdf->setPaper('a4','landscape')->download($fileName);
+    }
+
+    // view pdf 
+    public function viewSellsPdf(){
+            $sells = Sell::where("user_id",Auth::id())->orderBy('created_at','desc')->get();
+            $pdf = Pdf::loadView('pdf.sells',compact('sells'));
+               $fileName = 'sells_'.Carbon::now()->format('Ymd_His').'.pdf';
+            return $pdf->setPaper('a4','landscape')->stream($fileName);
+    }
+
+    //function to fetch all sells
+  public function index(Request $request)
+  {
+    try {
+        $search = $request->input("search");
+        // Match the key 'per_page' sent by your frontend axios params
+        $perPage = (int) $request->input('per_page', 10); 
+
+        $sortOrder = $request->input("sort_order", "desc");
+        $sortBy = $request->input("sort_by", "created_at");
+
+        if ($perPage <= 0) { $perPage = 10; }
+
+        $allowedSorts = [
+            'discount', 'id', 'balance', 'buyer_name', 
+            'paymentMethod', 'buyer_phone', 'paid_amount', 'cart_total', 'created_at'
+        ];
+
+        if (!in_array($sortBy, $allowedSorts)) {
+            $sortBy = "created_at";
+        }
+
+        // Start Query
+        $query = Sell::with("saleItems")->where("user_id", Auth::id());
+
+        // Simple Search
+        if (!empty($search)) {
+            $query->where(function($s) use ($search) {
+                $s->where("buyer_name", "like", "%$search%")
+                  ->orWhere("buyer_phone", "like", "%$search%")
+                  ->orWhere("paymentMethod", "like", "%$search%")
+                  ->orWhere("balance", "like", "%$search%")
+                  ->orWhere("paid_amount", "like", "%$search%");
+            });
+        }
+
+        // Use orderBy for sorting, NOT where
+        $item = $query->orderBy($sortBy, $sortOrder)->paginate($perPage);
+
+        return response()->json([
+            "status" => 200,
+            "message" => "sell items fetched successfully",
+            "data" => $item,
+        ]);
+    } catch (\Exception $e) {
+        return response()->json([
+            "status" => 422,
+            "message" => "Sales fetch failed: " . $e->getMessage(),
+        ]);
+    }
+}
 
     public function showSaleItems($id)
     {
         try {
+            $itemsId = $id;
             $items = SaleItem::where("user_id", Auth::id())
                 ->where('sell_id', $id)
                 ->get();
@@ -57,7 +201,7 @@ class SellController extends Controller
 
     // customers with their balances
     public function customerBalance()
-{
+    {
     try {
         $customers = Sell::with('saleItems')
             ->select(
@@ -91,6 +235,7 @@ class SellController extends Controller
     // function to store sales
     public function store(Request $request)
     {
+        $this->checkAccess();
         $data = $request->validate([
             "items" => "required|array|min:1",
             "items.*.product_id" => "required|exists:products,id",
@@ -197,6 +342,7 @@ class SellController extends Controller
 
     //function to reduce balance 
     public function reduceBalance(Request $request,$id){
+        $this->checkAccess();
         try {
             $validate = $request->validate([
                 "balancePaid" => 'required|numeric|min:1'
@@ -239,6 +385,7 @@ class SellController extends Controller
 
     public function update(Request $request, $id)
     {
+        $this->checkAccess();
         $data = $request->validate([
             "items" => "required|array|min:1",
             "items.*.product_id" => "required|exists:products,id",
@@ -366,6 +513,7 @@ class SellController extends Controller
 
     public function destroy($id)
     {
+        $this->checkAccess();
         try {
             DB::transaction(function () use ($id) {
 

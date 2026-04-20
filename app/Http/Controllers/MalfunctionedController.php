@@ -8,13 +8,93 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Psy\Exception\Exception;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Carbon\Carbon;
+use Maatwebsite\Excel\Facades\Excel;
+use App\Exports\MalfunctionedExport;
 
 class MalfunctionedController extends Controller
-{
-    // Fetch all damaged products
-    public function index()
+{   
+     // 🔒 Access control
+    protected function checkAccess()
     {
-        $data = Malfunctioned::latest()->where('user_id', Auth::id())->get();
+        if (Auth::user()->role_id != 1) {
+            abort(403, 'You are not allowed to perform this action');
+        }
+         
+    }
+    //downloading excel file
+     //exporting the file into excel format
+    public function exportDamages()
+    {
+        $file_name = 'damages_' . Carbon::now()->format('Ymd_His') . '.xlsx';
+
+        return Excel::download(
+            new MalfunctionedExport(Auth::id()),
+            $file_name
+        );
+    }
+
+    // downloadind pdf
+    public function downloadPdf(){
+        $items=Malfunctioned::where('user_id',Auth::id())->orderBy('created_at','desc')->get();
+        $pdf = Pdf::loadView('pdf.damages',compact('items'));
+        $fileName = 'damages_'.Carbon::now()->format('Ymd_His').'.pdf';
+        return $pdf->setPaper('a4','landscape')->download($fileName);
+    }
+    //viewing pdf
+    public function viewPdf(){
+        $items=Malfunctioned::where('user_id',Auth::id())->orderBy('created_at','desc')->get();
+        $pdf = Pdf::loadView('pdf.damages',compact('items'));
+        $fileName = 'damages_'.Carbon::now()->format('Ymd_His').'.pdf';
+        return $pdf->setPaper('a4','landscape')->stream($fileName);
+    }
+    // Fetch all damaged products
+    public function index(Request $request)
+    {
+
+         // Ensure $perPage is an integer and has a fallback
+        $perPage = (int) $request->input('per_page', 10);
+
+        //searching input
+        $search = $request->input('search');
+
+
+        // Safety check: if somehow it's 0 or negative, default to 10
+        if ($perPage <= 0) {
+            $perPage = 10;
+        }
+       
+        $sortBy = $request->input('sort_by', 'created_at'); // Default sort
+        $sortOrder = $request->input('sort_order', 'desc'); // Default order
+
+         // Whitelist allowed columns for safety
+        $allowedSorts = [
+                'name',
+                'quantity', 
+                'selling_price', 
+                'total_cost',
+                'total_number_this_product_damaged',
+                'total_cost_for_all_damages',
+            ];
+        if (!in_array($sortBy, $allowedSorts)) {
+            $sortBy = 'created_at';
+        }
+        $query = Malfunctioned::where('user_id', Auth::id());
+
+         if(!empty($search)){
+            $query ->where(function($p) use($search){
+                $p->where( 'name', 'like', "%$search%")
+                ->orWhere('created_at', 'like', "%$search%")
+                ->orWhere('quantity', 'like', "%$search%")
+                ->orWhere( 'selling_price', 'like', "%$search%")
+                ->orWhere('total_cost', 'like', "%$search%")
+                ->orWhere('total_number_this_product_damaged', 'like', "%$search%")
+                ->orWhere( 'total_cost_for_all_damages', 'like', "%$search%");
+            });
+         } 
+
+        $data = $query->paginate( $perPage);
 
         return response()->json([
             'status' => 200,
@@ -26,6 +106,7 @@ class MalfunctionedController extends Controller
     // Store a new damaged product record
     public function store(Request $request)
     {
+        $this->checkAccess();
         $validate = $request->validate([
             'product_id' => "required|exists:products,id",
             'quantity' => "required|integer|min:1"
@@ -83,6 +164,7 @@ class MalfunctionedController extends Controller
     // Update a damaged product record
     public function update(Request $request, $id)
     {
+        $this->checkAccess();
         $data = $request->validate([
             'quantity' => 'required|integer|min:1',
         ]);
@@ -131,6 +213,7 @@ class MalfunctionedController extends Controller
     // Delete a damaged product record
     public function destroy($id)
     {
+      $this->checkAccess();  
       $damage = Malfunctioned::where("user_id", Auth::id())->lockForUpdate()->find($id);
 
         if (!$damage) {

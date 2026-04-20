@@ -1,10 +1,14 @@
 <?php
 
 namespace App\Models;
+use App\Models\Role;
+use App\Models\Product;
+
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use App\Models\PasswordResetOtp;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Tymon\JWTAuth\Contracts\JWTSubject;
@@ -23,7 +27,26 @@ class User extends Authenticatable implements JWTSubject
         'name',
         'email',
         'password',
+        'role_id'
     ];
+
+    //relationship with owned users
+    public function ownedUsers()
+    {
+        return $this->hasMany(MyUser::class, 'owner_id');
+    }
+
+    //users can be owned once
+    public function ownership()
+    {
+        return $this->hasOne(MyUser::class, 'user_id');
+    }
+
+    // relationnship with Role model
+    public function role(): BelongsTo
+    {
+        return $this->belongsTo(Role::class);
+    }
 
 
     //relationship with product

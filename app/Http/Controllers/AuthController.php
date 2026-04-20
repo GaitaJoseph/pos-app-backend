@@ -7,6 +7,7 @@ use App\Models\PasswordResetOtp;
 use App\Models\User;
 use Carbon\Carbon;
 use Exception;
+use Illuminate\Container\Attributes\Auth;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
@@ -105,6 +106,7 @@ class AuthController extends Controller
         return response()->json([
             "status" => 200,
             'message' => 'Login successful',
+            'user' => auth('api')->user(),
         ],200)->cookie(  
                'token',       // cookie name
                 $token,        // JWT token
